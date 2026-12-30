@@ -1,0 +1,20 @@
+<Project>
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <CapsuleArtifacts>$(MSBuildThisFileDirectory)artifacts/</CapsuleArtifacts>
+    <!-- Every identifier the workflow builds. A workstation checking a pack of its own host names only that. -->
+    <CapsuleRuntimes Condition="'$(CapsuleRuntimes)' == ''">win-x64;win-arm64;linux-x64;linux-arm64;osx</CapsuleRuntimes>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <NoDefaultExcludes>true</NoDefaultExcludes>
+    <Authors>JAG Studios</Authors>
+    <PackageProjectUrl>https://github.com/just-awesome-games/capsule-dependencies</PackageProjectUrl>
+    <RepositoryType>git</RepositoryType>
+    <RepositoryUrl>https://github.com/just-awesome-games/capsule-dependencies</RepositoryUrl>
+    <PackageReadmeFile>PACKAGE.md</PackageReadmeFile>
+    <PackageTags>capsule-engine;native</PackageTags>
+    <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
+  </PropertyGroup>
+
+</Project>

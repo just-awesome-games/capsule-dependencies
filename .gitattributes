@@ -1,0 +1,5 @@
+# A CRLF checkout breaks build.sh under bash and stops the patches applying.
+* text=auto eol=lf
+
+# A patch's blank context lines end in a space, which git diff --check would report.
+*.patch -whitespace

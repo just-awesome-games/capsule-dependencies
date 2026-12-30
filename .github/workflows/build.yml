@@ -1,0 +1,192 @@
+name: Build
+
+# Builds one package from the upstream releases build.sh pins, each identifier on its own operating system
+# and architecture. A dispatch keeps the package as an artifact. A sdl3-<version> or shader-tools-<version>
+# tag on main also publishes it to NuGet.org.
+
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: The package to build. shader-tools takes about half an hour.
+        type: choice
+        options: [sdl3, shader-tools]
+        required: true
+  push:
+    tags: ["sdl3-*", "shader-tools-*"]
+
+permissions:
+  contents: read
+
+env:
+  CAPSULE_PACKAGE: ${{ inputs.package || (startsWith(github.ref_name, 'sdl3-') && 'sdl3' || 'shader-tools') }}
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  # A wrong tag fails here, before the builds. A dispatch has nothing to check and passes.
+  check-tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        if: github.event_name == 'push'
+        with:
+          fetch-depth: 0
+
+      - name: Require a tag on main that names the project's version
+        if: github.event_name == 'push'
+        run: |
+          git fetch origin main --no-tags
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "Packages publish from a tag on main." >&2
+            exit 1
+          fi
+          version=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' "$CAPSULE_PACKAGE"/*.csproj)
+          if [ "$GITHUB_REF_NAME" != "$CAPSULE_PACKAGE-$version" ]; then
+            echo "The tag is $GITHUB_REF_NAME, and the project's Version makes it $CAPSULE_PACKAGE-$version." >&2
+            exit 1
+          fi
+
+  build:
+    needs: check-tag
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: win-x64
+            os: windows-latest
+          - rid: win-arm64
+            os: windows-11-arm
+          # The oldest Ubuntu .NET supports. Its glibc is the libraries' floor, and an older base would
+          # compile out SDL3's PipeWire and libdecor support.
+          - rid: linux-x64
+            os: ubuntu-22.04
+          - rid: linux-arm64
+            os: ubuntu-22.04-arm
+          - rid: osx
+            os: macos-latest
+    runs-on: ${{ matrix.os }}
+    name: build ${{ matrix.rid }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # The headers of every backend SDL3 loads at run time. SDL links none of them.
+      - name: Install SDL's build dependencies
+        if: runner.os == 'Linux' && env.CAPSULE_PACKAGE == 'sdl3'
+        run: >
+          sudo apt-get update &&
+          sudo apt-get install --no-install-recommends -y
+          pkg-config
+          libasound2-dev libpulse-dev libaudio-dev libjack-dev libsndio-dev libpipewire-0.3-dev
+          libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev
+          libxkbcommon-dev libwayland-dev libdecor-0-dev libdrm-dev libgbm-dev
+          libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev
+          libdbus-1-dev libibus-1.0-dev libudev-dev liburing-dev
+
+      - name: Build
+        shell: bash
+        run: bash build.sh "$CAPSULE_PACKAGE" ${{ matrix.rid }}
+
+      - name: Check the shader tools
+        if: env.CAPSULE_PACKAGE == 'shader-tools'
+        shell: bash
+        run: python3 shader-tools/check.py artifacts/shader-tools/tools/${{ matrix.rid }}
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: build-${{ matrix.rid }}
+          path: artifacts/${{ env.CAPSULE_PACKAGE }}
+          if-no-files-found: error
+          retention-days: 7
+
+  pack:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: build-*
+          path: artifacts/${{ env.CAPSULE_PACKAGE }}
+          merge-multiple: true
+
+      - name: Pack
+        run: dotnet pack "$CAPSULE_PACKAGE" --configuration Release --output artifacts/packages
+
+      # Each file a host loads or runs, at the exact path it is looked up by. NuGet reads a package
+      # path with no extension as a folder, which an extensionless binary falls into.
+      - name: Check the package's layout
+        run: |
+          package=$(ls artifacts/packages/*.nupkg)
+          missing=0
+          check() {
+            unzip -Z1 "$package" | grep -qxF "$1" || { echo "$(basename "$package") lacks $1"; missing=1; }
+          }
+          if [ "$CAPSULE_PACKAGE" = sdl3 ]; then
+            for rid in win-x64 win-arm64; do check "runtimes/$rid/native/SDL3.dll"; done
+            for rid in linux-x64 linux-arm64; do check "runtimes/$rid/native/libSDL3.so.0"; done
+            check "runtimes/osx/native/libSDL3.dylib"
+          else
+            for rid in win-x64 win-arm64; do
+              for file in dxc.exe dxcompiler.dll spirv-cross.exe spirv-cross-c-shared.dll; do check "tools/$rid/bin/$file"; done
+            done
+            for rid in linux-x64 linux-arm64; do
+              for file in bin/dxc bin/spirv-cross lib/libdxcompiler.so lib/libspirv-cross-c-shared.so; do check "tools/$rid/$file"; done
+            done
+            for file in bin/dxc bin/spirv-cross lib/libdxcompiler.dylib lib/libspirv-cross-c-shared.dylib; do check "tools/osx/$file"; done
+          fi
+          exit $missing
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package
+          path: artifacts/packages/*.nupkg
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    # A dispatch can name a tag as its ref, and it never publishes.
+    if: github.event_name == 'push'
+    needs: pack
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: package
+          path: artifacts/packages
+
+      - name: Require NuGet.org account
+        env:
+          NUGET_USER: ${{ vars.NUGET_USER }}
+        run: |
+          if [[ -z "$NUGET_USER" ]]; then
+            echo "Set the repository Actions variable NUGET_USER to the NuGet.org account name." >&2
+            exit 1
+          fi
+
+      - name: Authenticate to NuGet.org
+        id: nuget
+        uses: NuGet/login@v1
+        with:
+          user: ${{ vars.NUGET_USER }}
+
+      # A version NuGet.org already holds fails the push, because a skip would report a release that never happened.
+      - name: Publish to NuGet.org
+        run: >
+          dotnet nuget push artifacts/packages/*.nupkg
+          --source https://api.nuget.org/v3/index.json
+          --api-key "${{ steps.nuget.outputs.NUGET_API_KEY }}"

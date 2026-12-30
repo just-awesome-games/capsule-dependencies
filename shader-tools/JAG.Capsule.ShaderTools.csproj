@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Version is the pair's own. A bump of either tool, or of what the package carries, bumps it. -->
+  <PropertyGroup>
+    <PackageId>JAG.Capsule.ShaderTools</PackageId>
+    <Version>1.1.0</Version>
+    <Description>The DirectX Shader Compiler (DXC) and SPIRV-Cross for Windows, Linux and macOS. Built for the Capsule engine and not supported for any other use.</Description>
+    <PackageLicenseExpression>NCSA AND Apache-2.0 AND MIT</PackageLicenseExpression>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <CapsuleRuntime Include="$(CapsuleRuntimes)" Folder="shader-tools/tools/%(Identity)/bin" />
+    <None Include="$(CapsuleArtifacts)shader-tools/**" Pack="true" PackagePath="/" Visible="false" />
+  </ItemGroup>
+
+</Project>

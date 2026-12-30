@@ -1,0 +1,8 @@
+artifacts/
+bin/
+obj/
+.vs/
+.vscode/
+.idea/
+*.lscache
+.DS_Store
